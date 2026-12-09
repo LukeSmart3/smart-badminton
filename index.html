@@ -219,7 +219,9 @@ label.opt input{min-height:auto;margin-top:5px;width:20px;height:20px}
 </style>
 <div id="toast" role="status"></div>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"></script>
+<!-- Database library: this site's own copy first (supabase.js beside this page), the public CDN as a fallback -->
+<script src="supabase.js"></script>
+<script>window.supabase||document.write('<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.119.2/dist/umd/supabase.js"><\/script>')</script>
 <script>
 {
 /* Club database connection. These two values are public by design; data is protected by the rules in setup.sql. */
@@ -241,23 +243,42 @@ const uid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const mins=t=>Math.max(0,Math.round((Date.now()-t)/60000));
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),3000)}
 function setStatus(m,on){$('#status span').textContent=m;$('#status').classList.toggle('on',!!on)}
-function setLive(){setStatus(LOCAL?'Saved on this device':canEdit?'Live · organiser':'Live · view only',!LOCAL)}
+function setLive(){const n=(pendingSync?1:0)+outbox.length;if(n&&!LOCAL){setStatus('No connection · changes kept on this device, will sync',false);return}setStatus(LOCAL?'Saved on this device':canEdit?'Live · organiser':'Live · view only',!LOCAL)}
 
 /* ---------- storage ---------- */
 function normalise(s){s=s||{};const o=Object.assign(DEF(),s);o.settings=Object.assign(DEF().settings,s.settings||{});o.pairs=o.pairs||{};o.opps=o.opps||{};o.players=o.players||{};o.courts=Array.isArray(o.courts)?o.courts:[];return o}
-try{const c=JSON.parse(localStorage.getItem('smartbad_cache'));if(c&&c.S){S=normalise(c.S);games=c.games||[];remoteRev=c.rev||0}}catch(e){}
-function cache(){try{localStorage.setItem('smartbad_cache',JSON.stringify({S,games:games.slice(0,400),rev:remoteRev}))}catch(e){}}
+let pendingSync=false,outbox=[],flushing=false;
+try{const c=JSON.parse(localStorage.getItem('smartbad_cache'));if(c&&c.S){S=normalise(c.S);games=c.games||[];remoteRev=c.rev||0;pendingSync=!!c.pend}}catch(e){}
+try{outbox=JSON.parse(localStorage.getItem('smartbad_outbox'))||[]}catch(e){}
+const saveOutbox=()=>{try{localStorage.setItem('smartbad_outbox',JSON.stringify(outbox))}catch(e){}};
+/* A failed request caused by the connection (not by a permission or rule) */
+const isNet=e=>!!e&&(!e.code||/fetch|network|load failed|abort|timed? ?out|offline/i.test(String(e.message||e)));
+function cache(){try{localStorage.setItem('smartbad_cache',JSON.stringify({S,games:games.slice(0,400),rev:remoteRev,pend:pendingSync}))}catch(e){}}
 function commit(){
   if(!canEdit){toast('Sign in as an organiser to make changes');return Promise.resolve(false)}
   S.rev=(S.rev||0)+1;cache();render();
   if(LOCAL||!sb)return Promise.resolve(LOCAL);
   busy++;const p=chain.then(push).finally(()=>busy--);chain=p.catch(()=>false);return p}
+/* Save the club state. If the connection is down, the change is kept on this device (and counts as done);
+   it is sent automatically when the connection returns. */
 async function push(){
-  setStatus('Saving…',true);const next=remoteRev+1;
-  const {data,error}=await sb.from('club_state').update({rev:next,data:S,updated_at:new Date().toISOString()}).eq('id',1).eq('rev',remoteRev).select('rev');
-  if(error){toast('Couldn’t save: '+error.message);setStatus('Save failed',false);try{await loadState()}catch(e){}return false}
-  if(!data||!data.length){try{await loadState()}catch(e){}toast('Another device changed things at the same moment. Please check and try again.');return false}
-  remoteRev=next;cache();setLive();return true}
+  setStatus('Saving…',true);const next=remoteRev+1;let res;
+  try{res=await sb.from('club_state').update({rev:next,data:S,updated_at:new Date().toISOString()}).eq('id',1).eq('rev',remoteRev).select('rev')}catch(e){res={error:{message:String(e)}}}
+  const {data,error}=res;
+  if(error){if(isNet(error)){pendingSync=true;cache();setLive();return true}
+    toast('Couldn’t save: '+error.message);setStatus('Save failed',false);try{await loadState(true)}catch(e){}return false}
+  if(!data||!data.length){const was=pendingSync;pendingSync=false;try{await loadState(true)}catch(e){}
+    toast(was?'Another device made changes while this one was offline. Showing the latest version; please re-check the courts.':'Another device changed things at the same moment. Please check and try again.');return false}
+  remoteRev=next;pendingSync=false;cache();setLive();return true}
+/* Results and undos wait in an outbox until they reach the database. */
+async function flushOutbox(){if(flushing||!sb)return;flushing=true;
+  while(outbox.length){const o=outbox[0];let r;
+    try{r=o.del?await sb.from('games').delete().eq('id',o.del):await sb.from('games').upsert({id:o.g.id,t:o.g.t,data:o.g})}catch(e){r={error:{message:String(e)}}}
+    if(r.error){if(isNet(r.error))break;toast((o.del?'Couldn’t remove from history: ':'Result not saved to history: ')+r.error.message)}
+    outbox.shift();saveOutbox()}
+  flushing=false;setLive()}
+function retrySync(){if(!sb||!canEdit)return;if(pendingSync&&!busy){busy++;const p=chain.then(push).finally(()=>busy--);chain=p.catch(()=>false)}if(outbox.length)flushOutbox()}
+setInterval(retrySync,10000);window.addEventListener('online',retrySync);
 /* Data-light syncing: devices listen to a tiny "club_rev" row and only fetch what changed.
    Viewers fetch a slim copy of the state (no pairing history); games are fetched incrementally. */
 let gRev=null,gCount=0,full=false,sT=null;
@@ -267,26 +288,32 @@ async function loadState(force){
   const {data,error}=await sb.from('club_state').select(cols).eq('id',1).maybeSingle();if(error)throw error;if(!data)return;
   S=normalise(canEdit?data.data:{players:data.players,courts:data.courts,settings:data.settings,sessionStart:data.sessionStart});full=canEdit;remoteRev=data.rev;cache();render()}
 async function loadGames(){const {data,error,count}=await sb.from('games').select('data',{count:'exact'}).order('t',{ascending:false}).limit(200);
-  if(!error&&data){games=data.map(r=>r.data);gCount=count??games.length;cache();render()}}
+  if(!error&&data){games=data.map(r=>r.data);gCount=count??games.length;const have=new Set(games.map(g=>g.id));outbox.forEach(o=>{if(o.g&&!have.has(o.g.id))games.unshift(o.g)});cache();render()}}
 async function loadNewGames(){if(!games.length)return loadGames();
   const {data,error}=await sb.from('games').select('data').gt('t',games[0].t).order('t',{ascending:false});if(error)return;
   const have=new Set(games.map(g=>g.id)),add=data.map(r=>r.data).filter(g=>!have.has(g.id));
   if(add.length){games=add.concat(games).slice(0,400);gCount+=add.length}
   const c=await sb.from('games').select('id',{count:'exact',head:true});
   if(!c.error&&c.count!==gCount)return loadGames();cache();render()}
-async function saveGame(g){games.unshift(g);gCount++;cache();render();if(sb){const {error}=await sb.from('games').insert({id:g.id,t:g.t,data:g});if(error){gCount--;toast('Result not saved to history: '+error.message)}}}
-async function dropGame(id){games=games.filter(g=>g.id!==id);gCount=Math.max(0,gCount-1);cache();render();if(sb){const {error}=await sb.from('games').delete().eq('id',id);if(error)toast('Couldn’t remove from history: '+error.message)}}
+async function saveGame(g){games.unshift(g);gCount++;cache();render();if(sb){outbox.push({g});saveOutbox();await flushOutbox()}}
+async function dropGame(id){games=games.filter(g=>g.id!==id);gCount=Math.max(0,gCount-1);cache();render();if(sb){const i=outbox.findIndex(o=>o.g&&o.g.id===id);if(i>=0)outbox.splice(i,1);else outbox.push({del:id});saveOutbox();await flushOutbox()}}
 async function clearGames(){games=[];gCount=0;cache();render();if(!sb)return true;const {error}=await sb.from('games').delete().gte('t',0);if(error){toast('Couldn’t clear results: '+error.message);return false}return true}
 async function checkAuth(){const {data}=await sb.auth.getSession();if(!data||!data.session){canEdit=false;return false}
-  const r=await sb.rpc('is_organiser');canEdit=!r.error&&r.data===true;return canEdit}
-function onPing(n){if(!n)return;
+  let r;try{r=await sb.rpc('is_organiser')}catch(e){r={error:{message:String(e)}}}
+  /* Offline: trust this device's last confirmed organiser status, so a signed-in organiser can keep running the session. */
+  if(r.error&&isNet(r.error)){try{canEdit=localStorage.getItem('smartbad_org')==='1'}catch(e){canEdit=false}return canEdit}
+  canEdit=!r.error&&r.data===true;try{localStorage.setItem('smartbad_org',canEdit?'1':'0')}catch(e){}return canEdit}
+function onPing(n){if(!n||pendingSync)return;
   if(n.state_rev!==remoteRev&&!busy){clearTimeout(sT);sT=setTimeout(()=>{if(!busy)loadState(true).catch(()=>{})},canEdit?250:2500)}
   if(gRev!==null&&n.games_rev!==gRev){clearTimeout(gT);gT=setTimeout(loadNewGames,canEdit?400:2500)}
   gRev=n.games_rev}
-function subscribe(){
-  sb.channel('club').on('postgres_changes',{event:'UPDATE',schema:'public',table:'club_rev'},p=>onPing(p.new))
+/* One live connection per open page. A page hidden for over a minute (locked phone, background tab) drops it,
+   so old tabs don't count towards the connection limit; it reconnects and catches up when viewed again. */
+let ch=null,hideT=null;
+function subscribe(){if(ch)return;
+  ch=sb.channel('club').on('postgres_changes',{event:'UPDATE',schema:'public',table:'club_rev'},p=>onPing(p.new))
     .subscribe(st=>{if(st==='SUBSCRIBED')setLive()})}
-async function refresh(){if(!sb||busy)return;try{const {data,error}=await sb.from('club_rev').select('state_rev,games_rev').eq('id',1).maybeSingle();if(error)throw error;
+async function refresh(){if(!sb||busy)return;subscribe();if(pendingSync||outbox.length){retrySync();return}try{const {data,error}=await sb.from('club_rev').select('state_rev,games_rev').eq('id',1).maybeSingle();if(error)throw error;
   if(data){if(data.state_rev!==remoteRev||(canEdit&&!full))await loadState(true);if(gRev!==null&&data.games_rev!==gRev)await loadNewGames();gRev=data.games_rev}setLive()}catch(e){setStatus('Can’t reach the club database',false)}}
 
 /* ---------- matching ---------- */
@@ -416,7 +443,7 @@ function renderSetup(){$('#depth').value=depthOf();$('#maxGap').value=gapOf();$(
 /* ---------- events ---------- */
 function backupText(){return JSON.stringify({app:'smart-badminton',saved:new Date().toISOString(),state:S,games})}
 const acts={
-  auth(){if(canEdit){sb.auth.signOut().finally(()=>{canEdit=false;full=false;setLive();render();toast('Signed out')});return}$('#signin').classList.toggle('hide');if(!$('#signin').classList.contains('hide'))$('#siEmail').focus()},
+  auth(){if(canEdit){sb.auth.signOut().finally(()=>{canEdit=false;full=false;try{localStorage.setItem('smartbad_org','0')}catch(e){}setLive();render();toast('Signed out')});return}$('#signin').classList.toggle('hide');if(!$('#signin').classList.contains('hide'))$('#siEmail').focus()},
   'courts-'(){const i=S.courts.length-1;if(i<0)return;if(S.courts[i]){toast('Court '+(i+1)+' is in play');return}S.courts.pop();S.settings.courts=S.courts.length;commit()},
   'courts+'(){if(S.courts.length>=16)return;S.courts.push(null);S.settings.courts=S.courts.length;commit()},
   fill,
@@ -478,15 +505,19 @@ $('#siForm').addEventListener('submit',async e=>{e.preventDefault();if(!sb){toas
   if(!(await checkAuth())){await sb.auth.signOut();toast('That account isn’t on the organiser list');return}
   $('#siPass').value='';$('#signin').classList.add('hide');try{await loadState(true)}catch(e){}setLive();render();toast('Signed in as organiser')});
 setInterval(()=>document.querySelectorAll('[data-since]').forEach(el=>el.textContent=mins(+el.dataset.since)+' min'),30000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+document.addEventListener('visibilitychange',()=>{if(!sb)return;
+  if(document.hidden){clearTimeout(hideT);hideT=setTimeout(()=>{if(ch){const c=ch;ch=null;sb.removeChannel(c).catch(()=>{})}},60000)}
+  else{clearTimeout(hideT);subscribe();refresh()}});
 setInterval(()=>{if(!document.hidden)refresh()},60000);
 if(!S.courts.length)S.courts=Array(S.settings.courts||6).fill(null);
 render();
 (async()=>{
   if(LOCAL){setLive();return}
   if(!window.supabase){setStatus('Offline: showing last saved',false);return}
-  sb=window.supabase.createClient(SB_URL,SB_KEY);
-  try{await checkAuth();await loadState(true);await loadGames();const r=await sb.from('club_rev').select('games_rev').eq('id',1).maybeSingle();gRev=r.data?r.data.games_rev:0;subscribe();setLive()}
+  /* Give up on any request after 10 s, so a weak hall signal can't leave the page hanging. */
+  const tfetch=(u,o={})=>{if(o.signal||!window.AbortController)return fetch(u,o);const ac=new AbortController(),t=setTimeout(()=>ac.abort(),10000);return fetch(u,{...o,signal:ac.signal}).finally(()=>clearTimeout(t))};
+  sb=window.supabase.createClient(SB_URL,SB_KEY,{global:{fetch:tfetch}});
+  try{await checkAuth();if(pendingSync&&canEdit)retrySync();else await loadState(true);await loadGames();const r=await sb.from('club_rev').select('games_rev').eq('id',1).maybeSingle();gRev=r.data?r.data.games_rev:0;subscribe();setLive()}
   catch(e){setStatus('Can’t reach the club database: showing last saved',false)}
   render();
 })();
