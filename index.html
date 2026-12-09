@@ -145,7 +145,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--card)}
   <table><thead><tr><th>#</th><th>Player</th><th class="r">Rating</th><th class="r">Games</th><th class="r">W–L</th></tr></thead><tbody id="ladder"></tbody></table>
   <div class="panel ed" style="margin-top:24px">
     <h3 style="font-size:22px">Add players</h3>
-    <p class="mute" style="margin:0;font-size:14px">One per line. Everyone starts at 1500. If you know a newcomer is strong (or a beginner), add a starting rating after a comma, e.g. <code>Priya Shah, 1700</code>. A starting rating can be changed until the player’s first game; after that only results move it.</p>
+    <p class="mute" style="margin:0;font-size:14px">One per line. Everyone starts at 1500. If you know a newcomer is strong (or a beginner), add a starting rating after a comma, e.g. <code>Priya Shah, 1700</code>. You can adjust anyone’s rating later from their profile, e.g. once you’ve seen an unknown newcomer play a few games.</p>
     <textarea id="addTxt" rows="5" placeholder="Name, rating"></textarea>
     <div><button class="pri" data-act="addPlayers">Add players</button></div>
   </div>
@@ -191,6 +191,13 @@ label.opt input{min-height:auto;margin-top:5px;width:20px;height:20px}
     <p class="mute" style="margin:0;font-size:14px">Download a copy of everything (players, ratings, results) every few weeks. To restore, load a backup file and confirm.</p>
     <textarea id="bk" rows="3" placeholder="Or paste a backup here"></textarea>
     <div class="row"><button data-act="dlBk">Download backup file</button><button data-act="copyBk">Copy backup</button><label class="filebtn">Load backup file<input type="file" id="bkFile" accept=".json,application/json" style="display:none"></label><button data-act="restoreBk" data-confirm class="dang">Restore backup</button></div>
+  </fieldset>
+  <fieldset><legend>Start again</legend>
+    <p class="mute" style="margin:0;font-size:14px">Download a backup first. Neither of these can be undone.</p>
+    <div><button data-act="resetRatings" data-confirm>Reset ratings, keep players</button></div>
+    <p class="mute" style="margin:0;font-size:14px">Sets everyone back to 1500 with no games played, and clears all results.</p>
+    <div class="row" style="margin-top:8px"><input id="wipeTxt" placeholder="Type DELETE" aria-label="Type DELETE to confirm" autocomplete="off" style="width:160px"><button class="dang" data-act="wipe">Delete all players and results</button></div>
+    <p class="mute" style="margin:0;font-size:14px">Removes every player, rating, result and the current session, leaving a blank club.</p>
   </fieldset>
 </section>
 </main>
@@ -245,6 +252,7 @@ async function loadState(){const {data,error}=await sb.from('club_state').select
 async function loadGames(){const {data,error}=await sb.from('games').select('data').order('t',{ascending:false}).limit(400);if(!error&&data){games=data.map(r=>r.data);cache();render()}}
 async function saveGame(g){games.unshift(g);cache();render();if(sb){const {error}=await sb.from('games').insert({id:g.id,t:g.t,data:g});if(error)toast('Result not saved to history: '+error.message)}}
 async function dropGame(id){games=games.filter(g=>g.id!==id);cache();render();if(sb){const {error}=await sb.from('games').delete().eq('id',id);if(error)toast('Couldn’t remove from history: '+error.message)}}
+async function clearGames(){games=[];cache();render();if(!sb)return true;const {error}=await sb.from('games').delete().gte('t',0);if(error){toast('Couldn’t clear results: '+error.message);return false}return true}
 async function checkAuth(){const {data}=await sb.auth.getSession();if(!data||!data.session){canEdit=false;return false}
   const r=await sb.rpc('is_organiser');canEdit=!r.error&&r.data===true;return canEdit}
 function subscribe(){
@@ -338,7 +346,7 @@ function renderLadder(){
     <div class="big"><div><b>${Math.round(p.r)}</b>rating</div><div><b>${rk}</b>of ${all.length}</div><div><b>${p.w}–${p.l}</b>won–lost</div><div><b>${p.g?Math.round(p.w/p.g*100):0}%</b>win rate</div></div>
     <ul class="mini">${mine.map(line).join('')||'<li class="mute">No games yet.</li>'}</ul>
     ${canEdit?`<div style="border-top:1px solid var(--line);padding-top:12px;display:grid;gap:10px"><div class="kv"><label for="eName">Name</label><input id="eName" value="${esc(p.name)}"></div>
-    ${p.g===0?`<div class="kv"><label for="eR">Starting rating</label><input id="eR" type="number" min="800" max="2600" value="${Math.round(p.r)}"></div>`:''}
+    <div class="kv"><label for="eR">Rating${p.g?' <span class="mute" style="font-size:14px">(manual adjustment)</span>':''}</label><input id="eR" type="number" min="500" max="3000" value="${Math.round(p.r)}"></div>
     <div class="row"><button class="pri" data-act="saveEdit">Save changes</button><button class="dang" data-act="delP" data-confirm>Delete player</button></div></div>`:''}</div>`}
 function renderGames(){
   $('#games').innerHTML=games.length?games.slice(0,200).map(g=>{const t=new Date(g.t);const dd=[...g.w,...g.l].map(id=>{const v=(g.d&&g.d[id])||0;return `${esc(nm(id))} <span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}</span>`}).join(' · ');
@@ -366,9 +374,14 @@ const acts={
     if(!n){toast('No new names to add');return}$('#addTxt').value='';commit();toast(`Added ${n} player${n>1?'s':''}`)},
   view:b=>{selId=b.dataset.id;render();$('#profile').scrollIntoView({block:'nearest',behavior:'smooth'})},
   closeView(){selId=null;render()},
-  saveEdit(){const p=P(selId);if(!p)return;const n=$('#eName').value.trim(),er=$('#eR'),r=er?parseFloat(er.value):NaN;if(n)p.name=n;if(p.g===0&&isFinite(r))p.r=r;commit();toast('Saved')},
+  saveEdit(){const p=P(selId);if(!p)return;const n=$('#eName').value.trim(),er=$('#eR'),r=er?parseFloat(er.value):NaN;if(n)p.name=n;if(isFinite(r)&&Math.round(r)!==Math.round(p.r))p.r=r;commit();toast('Saved')},
   delP(){if(onCourt().has(selId)){toast('Take them off court first');return}delete S.players[selId];selId=null;commit();toast('Player deleted')},
   undo:b=>undo(b.dataset.id),
+  async resetRatings(){for(const p of Object.values(S.players)){Object.assign(p,{r:1500,g:0,w:0,l:0,sg:0})}S.courts=S.courts.map(()=>null);S.pairs={};S.opps={};S.sessionStart=Date.now();
+    if(await commit()&&await clearGames())toast('Ratings reset and results cleared')},
+  async wipe(){if($('#wipeTxt').value.trim().toUpperCase()!=='DELETE'){toast('Type DELETE in the box first');return}
+    const keep=S.settings,n=S.courts.length;S=DEF();S.settings=keep;S.courts=Array(n).fill(null);S.rev=1;selId=null;
+    if(await commit()&&await clearGames()){$('#wipeTxt').value='';toast('Everything deleted: blank club')}},
   dlBk(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([backupText()],{type:'application/json'}));a.download='smart-badminton-backup-'+new Date().toLocaleDateString('en-GB').split('/').reverse().join('-')+'.json';document.body.appendChild(a);a.click();a.remove();toast('Backup downloaded')},
   async copyBk(){const t=backupText();$('#bk').value=t;try{await navigator.clipboard.writeText(t);toast('Backup copied')}catch(e){$('#bk').select();toast('Backup is in the box: select all and copy')}},
   async restoreBk(){let o;try{o=JSON.parse($('#bk').value);if(!o.state||!o.state.players)throw 0}catch(e){toast('That doesn’t look like a backup');return}
