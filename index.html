@@ -74,7 +74,12 @@ nav button[aria-selected=true]{color:#fff;border-bottom-color:var(--shut)}
 .names{flex:1;display:grid;gap:6px}
 .chip{display:flex;align-items:center;justify-content:space-between;gap:6px;background:rgba(0,0,0,.18);border-radius:8px;padding:4px 4px 4px 10px;font-weight:600;min-height:42px}
 .chip small{font-weight:500;opacity:.8;margin-left:6px}
-.chip button{min-height:34px;min-width:34px;padding:0;background:transparent;border:0;color:#fff;opacity:.75}
+.chip button{min-height:34px;min-width:34px;padding:0;background:transparent;border:0;color:#fff;opacity:.8;font-size:18px}
+.chip.out{background:var(--shut);color:#1b1600;flex-wrap:wrap;padding:6px}
+.chip.out .ob{display:flex;gap:6px}
+.chip.out{display:grid;gap:6px;justify-content:stretch}.chip.out .pick{width:100%;min-height:40px;padding:6px 8px;font-size:16px;background:#fff;color:#1b1600;border:0}
+.mute2{font-size:14px}
+.chip.out .ob button{background:#fff;color:#1b1600;opacity:1;font-size:15px;padding:0 12px;border-radius:8px;min-height:38px}
 .sc{width:64px;text-align:center;font:700 26px "Barlow Condensed",sans-serif;background:#fff;color:#0c1b2a;border:0}
 .net{border-top:3px dashed #fff;position:relative;height:0}
 .net span{position:absolute;right:8px;top:-13px;background:var(--shut);color:#1b1600;font-size:13px;font-weight:600;padding:2px 8px;border-radius:20px;white-space:nowrap}
@@ -97,8 +102,9 @@ nav button[aria-selected=true]{color:#fff;border-bottom-color:var(--shut)}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px}
 ol.q{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
 ol.q li{display:flex;align-items:center;gap:10px;background:var(--card);border-radius:10px;padding:4px 4px 4px 12px;min-height:48px}
-ol.q li .n{flex:1;font-weight:600}
-ol.q li .m{font-size:14px;color:var(--mute);white-space:nowrap}
+ol.q li .n{flex:1;font-weight:600;line-height:1.25}
+ol.q li .m{display:block;font-size:14px;font-weight:400;color:var(--mute)}
+ol.q li button{padding:0 12px}
 .pos{font:700 18px "Barlow Condensed",sans-serif;color:var(--mute);width:2ch}
 .grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .pc{min-height:44px;border-radius:22px;padding:0 14px;font-weight:600}
@@ -217,7 +223,7 @@ const SB_KEY='sb_publishable_yjw_xum4PTKscr4tM7u1VA_QC_fZcJa';
 const LOCAL=!SB_URL;
 
 const DEF=()=>({rev:0,settings:{courts:6,mode:'balanced',k:32,kNew:64,newGames:10},players:{},courts:[null,null,null,null,null,null],pairs:{},opps:{},sessionStart:Date.now()});
-let busy=0,S=DEF(),games=[],sb=null,canEdit=LOCAL,remoteRev=0,tab='session',selId=null,chain=Promise.resolve(),gT=null;const draft={};
+let busy=0,S=DEF(),games=[],sb=null,canEdit=LOCAL,remoteRev=0,tab='session',selId=null,outSel=null,chain=Promise.resolve(),gT=null;const draft={};
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const P=id=>S.players[id];
@@ -291,9 +297,19 @@ function pickFour(q){if(q.length<4)return null;const W=WIN[S.settings.mode]||7,a
   return best}
 function fill(){let n=0;for(let i=0;i<S.courts.length;i++){if(S.courts[i])continue;const b=pickFour(queue());if(!b)break;S.courts[i]={a:b.a,b:b.b,t:Date.now()};n++}
   if(n){commit();toast(n===1?'1 court filled':n+' courts filled')}else toast(S.courts.some(c=>!c)?'Need at least 4 players waiting':'All courts are in play')}
-function swapOut(ci,id){const c=S.courts[ci];const rest=[...c.a,...c.b].filter(x=>x!==id);const q=queue().slice(0,10);if(!q.length){toast('No one waiting to swap in');return}
+/* Take one player off a court. mode 'left' = gone home (checked out), 'rest' = sitting out but staying.
+   The best-fitting waiting player (from the front of the queue) replaces them and the pairs are re-balanced. */
+function swapOut(ci,id,mode){const c=S.courts[ci],p=P(id);if(!c)return;const pick=outSel&&outSel.pick;outSel=null;
+  if(mode==='left'){p.present=false;p.paused=false}else p.paused=true;
+  const rest=[...c.a,...c.b].filter(x=>x!==id);
+  if(pick&&P(pick)&&!onCourt().has(pick)){const q2=P(pick);q2.present=true;q2.paused=false;const sp=bestSplit([...rest,pick]);
+    S.courts[ci]={a:sp.a,b:sp.b,t:Date.now()};delete draft[ci];commit();toast(nm(id)+(mode==='left'?' has left the session. ':' is resting. ')+nm(pick)+' is in and the pairs have been rebalanced.');return}
+  const q=queue().slice(0,10);
+  const what=mode==='left'?' has left the session':' is resting';
+  if(!q.length){S.courts[ci]=null;delete draft[ci];commit();toast(nm(id)+what+'. No one was waiting, so the game was cancelled and the other three keep their place in the queue.');return}
   let best=null,bc=Infinity;q.forEach((x,i)=>{const g=[...rest,x],sp=bestSplit(g),cc=spread(g)+sp.cost+i*12;if(cc<bc){bc=cc;best=sp}});
-  P(id).paused=true;S.courts[ci]={a:best.a,b:best.b,t:c.t};commit();toast(nm(id)+' moved to resting')}
+  const inId=[...best.a,...best.b].find(x=>!rest.includes(x));
+  S.courts[ci]={a:best.a,b:best.b,t:Date.now()};delete draft[ci];commit();toast(nm(id)+what+'. '+nm(inId)+' is in and the pairs have been rebalanced.')}
 
 /* ---------- rating ---------- */
 function getDraft(ci){const c=S.courts[ci],d=draft[ci];return c&&d&&d.t===c.t?d:{}}
@@ -330,7 +346,9 @@ function render(){
   if(tab==='setup')renderSetup();
   if(keep){const el=document.querySelector(`.sc[data-c="${keep[0]}"][data-s="${keep[1]}"]`);if(el)el.focus()}
 }
-const chip=(ci,id)=>`<div class="chip"><span>${esc(nm(id))}<small>${Math.round(R(id))}</small></span>${canEdit?`<button data-act="swap" data-c="${ci}" data-id="${esc(id)}" aria-label="Swap out ${esc(nm(id))}" title="Swap out">×</button>`:''}</div>`;
+const chip=(ci,id)=>outSel&&outSel.c===ci&&outSel.id===id
+  ?`<div class="chip out"><span>Replace ${esc(nm(id))} with</span><select class="pick" data-c="${ci}" aria-label="Replacement player"><option value="">Best fit (automatic)</option>${queue().map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))}</option>`).join('')}${Object.keys(S.players).filter(x=>P(x).present&&P(x).paused).map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))} (resting)</option>`).join('')}</select><span class="mute2">${esc(nm(id))} is:</span><span class="ob"><button data-act="outLeft" data-c="${ci}" data-id="${esc(id)}">Left</button><button data-act="outRest" data-c="${ci}" data-id="${esc(id)}">Rest</button><button data-act="outCancel" aria-label="Keep ${esc(nm(id))} on court">✕</button></span></div>`
+  :`<div class="chip"><span>${esc(nm(id))}<small>${Math.round(R(id))}</small></span>${canEdit?`<button data-act="swap" data-c="${ci}" data-id="${esc(id)}" aria-label="Replace ${esc(nm(id))}" title="Replace player">⇄</button>`:''}</div>`;
 function scoreBox(i,s,d){return canEdit?`<input class="sc" inputmode="numeric" pattern="[0-9]*" aria-label="Court ${i+1} ${s==='a'?'top':'bottom'} pair score" data-c="${i}" data-s="${s}" value="${esc(d[s]??'')}">`:''}
 function renderCourts(){
   $('#courts').innerHTML=S.courts.map((c,i)=>{
@@ -342,10 +360,10 @@ function renderCourts(){
     <div class="half"><div class="names">${c.b.map(x=>chip(i,x)).join('')}</div>${scoreBox(i,'b',d)}</div></div>
     ${canEdit?`<div class="cf"><button class="pri" data-act="finish" data-c="${i}">Record result</button><button data-act="cancel" data-c="${i}" data-confirm>Cancel</button></div>`:''}</div>`}).join('')}
 function renderQueue(q){
-  $('#queue').innerHTML=q.length?q.map((id,i)=>{const p=P(id);return `<li><span class="pos">${i+1}</span><span class="n">${esc(p.name)}</span><span class="m">${Math.round(p.r)} · ${p.sg} played · <span data-since="${p.lastFree}">${mins(p.lastFree)} min</span></span>${canEdit?`<button data-act="rest" data-id="${esc(id)}">Rest</button>`:''}</li>`}).join('')
+  $('#queue').innerHTML=q.length?q.map((id,i)=>{const p=P(id);return `<li><span class="pos">${i+1}</span><span class="n">${esc(p.name)}<span class="m">${Math.round(p.r)} · ${p.sg} played · <span data-since="${p.lastFree}">${mins(p.lastFree)} min</span></span></span>${canEdit?`<button data-act="rest" data-id="${esc(id)}">Rest</button><button data-act="leave" data-id="${esc(id)}" data-confirm>Left</button>`:''}</li>`}).join('')
     :`<li class="mute" style="padding:12px">${Object.keys(S.players).length?'No one waiting right now.':'No players yet.'}</li>`;
   const r=Object.keys(S.players).filter(id=>P(id).present&&P(id).paused);
-  $('#resting').innerHTML=r.length?`<h3 style="font-size:20px;margin-top:18px">Resting</h3><ol class="q">${r.map(id=>`<li><span class="n">${esc(nm(id))}</span>${canEdit?`<button data-act="back" data-id="${esc(id)}">Back in</button>`:''}</li>`).join('')}</ol>`:''}
+  $('#resting').innerHTML=r.length?`<h3 style="font-size:20px;margin-top:18px">Resting</h3><ol class="q">${r.map(id=>`<li><span class="n">${esc(nm(id))}</span>${canEdit?`<button data-act="back" data-id="${esc(id)}">Back in</button><button data-act="leave" data-id="${esc(id)}" data-confirm>Left</button>`:''}</li>`).join('')}</ol>`:''}
 function renderCheckin(){const f=$('#ciSearch').value.trim().toLowerCase();
   const ids=Object.keys(S.players).filter(id=>!f||P(id).name.toLowerCase().includes(f)).sort((a,b)=>P(a).name.localeCompare(P(b).name));
   $('#checkin').innerHTML=ids.map(id=>`<button class="pc" data-act="toggle" data-id="${esc(id)}" aria-pressed="${!!P(id).present}">${esc(P(id).name)}</button>`).join('')||'<span class="mute">No matching players. Add them in the Ladder tab.</span>'}
@@ -380,7 +398,11 @@ const acts={
   fill,
   finish:b=>finish(+b.dataset.c),
   cancel:b=>{S.courts[+b.dataset.c]=null;delete draft[+b.dataset.c];commit()},
-  swap:b=>swapOut(+b.dataset.c,b.dataset.id),
+  swap:b=>{outSel={c:+b.dataset.c,id:b.dataset.id};render()},
+  outLeft:b=>swapOut(+b.dataset.c,b.dataset.id,'left'),
+  outRest:b=>swapOut(+b.dataset.c,b.dataset.id,'rest'),
+  outCancel(){outSel=null;render()},
+  leave:b=>{const p=P(b.dataset.id);p.present=false;p.paused=false;commit();toast(p.name+' has left the session')},
   rest:b=>{P(b.dataset.id).paused=true;commit()},
   back:b=>{P(b.dataset.id).paused=false;commit()},
   toggle:b=>{const id=b.dataset.id,p=P(id);if(p.present&&onCourt().has(id)){toast(p.name+' is on court right now');return}p.present=!p.present;p.paused=false;p.lastFree=Date.now();commit()},
@@ -421,6 +443,7 @@ document.addEventListener('input',e=>{const t=e.target;
 document.addEventListener('change',e=>{const t=e.target;
   if(t.name==='mode'){S.settings.mode=t.value;commit()}
   else if(t.id==='kStd'||t.id==='kNew'||t.id==='nNew'){const v=parseFloat(t.value);if(!isFinite(v)||v<0)return;S.settings[{kStd:'k',kNew:'kNew',nNew:'newGames'}[t.id]]=v;commit()}
+  else if(t.classList.contains('pick')){if(outSel)outSel.pick=t.value||null}
   else if(t.id==='bkFile'){const f=t.files[0];if(!f)return;f.text().then(x=>{$('#bk').value=x;toast('Loaded: now tap Restore backup')})}});
 $('#siForm').addEventListener('submit',async e=>{e.preventDefault();if(!sb){toast('Can’t reach the club database');return}
   const {error}=await sb.auth.signInWithPassword({email:$('#siEmail').value.trim(),password:$('#siPass').value});
