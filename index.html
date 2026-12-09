@@ -78,7 +78,8 @@ nav button[aria-selected=true]{color:#fff;border-bottom-color:var(--shut)}
 .chip.out{background:var(--shut);color:#1b1600;flex-wrap:wrap;padding:6px}
 .chip.out .ob{display:flex;gap:6px}
 .chip.out{display:grid;gap:6px;justify-content:stretch}.chip.out .pick{width:100%;min-height:40px;padding:6px 8px;font-size:16px;background:#fff;color:#1b1600;border:0}
-.mute2{font-size:14px}
+.mute2{font-size:13px;line-height:1.3}
+.chip.out .ob button.sw{background:#1b1600;color:#fff;flex:1}
 .chip.out .ob button{background:#fff;color:#1b1600;opacity:1;font-size:15px;padding:0 12px;border-radius:8px;min-height:38px}
 .sc{width:64px;text-align:center;font:700 26px "Barlow Condensed",sans-serif;background:#fff;color:#0c1b2a;border:0}
 .net{border-top:3px dashed #fff;position:relative;height:0}
@@ -183,9 +184,12 @@ label.opt input{min-height:auto;margin-top:5px;width:20px;height:20px}
 <section class="band" style="max-width:760px">
   <h2 style="font-size:32px;margin-bottom:14px">Setup</h2>
   <fieldset><legend>Game picking</legend>
-    <label class="opt"><input type="radio" name="mode" value="queue"><span><b>Strict queue</b><br><span class="mute">Next four in line, just split into the fairest pairs.</span></span></label>
-    <label class="opt"><input type="radio" name="mode" value="balanced"><span><b>Balanced</b> (recommended)<br><span class="mute">Longest waiter always plays; the other three come from the next seven in line, chosen for close levels.</span></span></label>
-    <label class="opt"><input type="radio" name="mode" value="level"><span><b>Level-matched</b><br><span class="mute">Searches deeper in the queue for close games. Some people may wait a little longer.</span></span></label>
+    <p class="mute" style="margin:0;font-size:14px">The person who has waited longest always gets the next game. Their three court-mates are chosen from this many people behind them in the queue, for the closest levels. Looking further means fairer games; people at the back may occasionally be picked ahead of people in the middle.</p>
+    <div class="kv"><label for="depth">Look at the next … players</label><input id="depth" type="number" min="3" max="20"></div>
+    <div class="row"><button data-act="depth" data-v="3">3 · strict queue</button><button data-act="depth" data-v="7">7 · balanced</button><button data-act="depth" data-v="14">14 · fairest (recommended)</button></div>
+    <div class="kv" style="margin-top:6px"><label for="maxGap">Most ladder places apart on one court <span class="mute" style="font-size:14px">(0 = no limit)</span></label><input id="maxGap" type="number" min="0" max="200"></div>
+    <p class="mute" style="margin:0;font-size:14px">With 35, someone ranked 10th won’t share a court with anyone ranked below 45th. If nobody close enough is waiting, a player may be passed over for up to two courts, then plays the closest game available.</p>
+    <p class="mute" style="margin:0;font-size:14px">Repeats are avoided automatically: the same partners within a session are strongly avoided, and facing the same opponents again is discouraged.</p>
   </fieldset>
   <fieldset><legend>Rating</legend>
     <div class="kv"><label for="kStd">Rating swing (K) for regulars</label><input id="kStd" type="number" min="4" max="80"></div>
@@ -288,24 +292,43 @@ async function refresh(){if(!sb||busy)return;try{const {data,error}=await sb.fro
 function onCourt(){const s=new Set();for(const c of S.courts)if(c){c.a.forEach(i=>s.add(i));c.b.forEach(i=>s.add(i))}return s}
 function queue(){const oc=onCourt();return Object.keys(S.players).filter(id=>{const p=P(id);return p.present&&!p.paused&&!oc.has(id)})
   .sort((x,y)=>(P(x).lastFree-P(y).lastFree)||(P(x).sg-P(y).sg)||P(x).name.localeCompare(P(y).name))}
-function splitCost(a,b){let c=Math.abs(avg(a)-avg(b))*2;c+=((S.pairs[pk(a[0],a[1])]||0)+(S.pairs[pk(b[0],b[1])]||0))*120;for(const x of a)for(const y of b)c+=(S.opps[pk(x,y)]||0)*40;return c}
+function splitCost(a,b){let c=Math.abs(avg(a)-avg(b))*2;c+=((S.pairs[pk(a[0],a[1])]||0)+(S.pairs[pk(b[0],b[1])]||0))*120;for(const x of a)for(const y of b)c+=(S.opps[pk(x,y)]||0)*60;return c}
 function bestSplit(g){let best=null;for(const [a,b] of [[[g[0],g[1]],[g[2],g[3]]],[[g[0],g[2]],[g[1],g[3]]],[[g[0],g[3]],[g[1],g[2]]]]){const c=splitCost(a,b);if(!best||c<best.cost)best={a,b,cost:c}}return best}
 const spread=g=>{const r=g.map(R);return Math.max(...r)-Math.min(...r)};
-const WIN={queue:3,balanced:7,level:12};
-function pickFour(q){if(q.length<4)return null;const W=WIN[S.settings.mode]||7,an=q[0],w=q.slice(1,1+W);let best=null,bc=Infinity;
-  for(let i=0;i<w.length;i++)for(let j=i+1;j<w.length;j++)for(let k=j+1;k<w.length;k++){const g=[an,w[i],w[j],w[k]],sp=bestSplit(g),c=spread(g)+sp.cost+(i+j+k)*12;if(c<bc){bc=c;best=sp}}
+const depthOf=()=>{const d=+S.settings.depth;return d>=3?Math.min(20,d):14};
+/* Ladder places (1 = top), counted across everyone in the system. */
+function rankMap(){const m={};Object.keys(S.players).sort((a,b)=>R(b)-R(a)).forEach((id,i)=>m[id]=i+1);return m}
+const gapOf=()=>{const g=S.settings.maxGap;return g===undefined||g===null||g===''?35:Math.max(0,Math.round(+g)||0)};
+const rankGap=(g,rk)=>{const r=g.map(x=>rk[x]||999);return Math.max(...r)-Math.min(...r)};
+/* Best three to join anchor `an` from candidate list `c` (queue order). lim = max ladder places apart (0 = no limit). */
+function bestFor(an,c,rk,lim,ww){let best=null,bc=Infinity;
+  for(let i=0;i<c.length;i++)for(let j=i+1;j<c.length;j++)for(let k=j+1;k<c.length;k++){const g=[an,c[i],c[j],c[k]];
+    if(lim&&rankGap(g,rk)>lim)continue;const sp=bestSplit(g),v=spread(g)+sp.cost+(i+j+k)*ww;if(v<bc){bc=v;best=sp}}
   return best}
-function fill(){let n=0;for(let i=0;i<S.courts.length;i++){if(S.courts[i])continue;const b=pickFour(queue());if(!b)break;S.courts[i]={a:b.a,b:b.b,t:Date.now()};n++}
-  if(n){commit();toast(n===1?'1 court filled':n+' courts filled')}else toast(S.courts.some(c=>!c)?'Need at least 4 players waiting':'All courts are in play')}
+/* The longest waiter plays, with court-mates from the next `depth` players. With a level limit, the search widens to
+   the whole queue; if nobody suitable is waiting, that person may be passed over for up to 2 courts, then plays anyway. */
+function pickFour(q){if(q.length<4)return null;const W=depthOf(),ww=W<=3?12:8,rk=rankMap(),lim=gapOf();
+  const go=(b,skipped)=>{skipped.forEach(id=>P(id).skip=(P(id).skip||0)+1);[...b.a,...b.b].forEach(id=>P(id).skip=0);return b};
+  const skipped=[];
+  for(let a=0;a<q.length-3;a++){const an=q[a],rest=q.filter(x=>x!==an);
+    let b=bestFor(an,rest.slice(0,W),rk,lim,ww);if(b)return go(b,skipped);
+    b=bestFor(an,rest,rk,lim,ww);if(b)return go(b,skipped);
+    if((P(an).skip||0)>=2){b=bestFor(an,rest,rk,0,ww);b.wide=true;return go(b,skipped)}
+    skipped.push(an)}
+  const b=bestFor(q[0],q.slice(1),rk,0,ww);b.wide=true;return go(b,[])}
+function fill(){let n=0,wide=0;for(let i=0;i<S.courts.length;i++){if(S.courts[i])continue;const b=pickFour(queue());if(!b)break;if(b.wide)wide++;S.courts[i]={a:b.a,b:b.b,t:Date.now()};n++}
+  if(n){commit();toast((n===1?'1 court filled':n+' courts filled')+(wide?'. No closer match was waiting, so one game is wider than your level limit.':''))}else toast(S.courts.some(c=>!c)?'Need at least 4 players waiting':'All courts are in play')}
 /* Take one player off a court. mode 'left' = gone home (checked out), 'rest' = sitting out but staying.
    The best-fitting waiting player (from the front of the queue) replaces them and the pairs are re-balanced. */
 function swapOut(ci,id,mode){const c=S.courts[ci],p=P(id);if(!c)return;const pick=outSel&&outSel.pick;outSel=null;
-  if(mode==='left'){p.present=false;p.paused=false}else p.paused=true;
   const rest=[...c.a,...c.b].filter(x=>x!==id);
+  if(mode==='queue'&&!(pick&&P(pick))&&!queue().length){toast('No one waiting to swap in');return}
+  if(mode==='left'){p.present=false;p.paused=false}else if(mode==='rest')p.paused=true;
+  else{const q0=queue();p.paused=false;p.lastFree=Math.min(p.lastFree,...q0.map(x=>P(x).lastFree))-1}
   if(pick&&P(pick)&&!onCourt().has(pick)){const q2=P(pick);q2.present=true;q2.paused=false;const sp=bestSplit([...rest,pick]);
-    S.courts[ci]={a:sp.a,b:sp.b,t:Date.now()};delete draft[ci];commit();toast(nm(id)+(mode==='left'?' has left the session. ':' is resting. ')+nm(pick)+' is in and the pairs have been rebalanced.');return}
-  const q=queue().slice(0,10);
-  const what=mode==='left'?' has left the session':' is resting';
+    S.courts[ci]={a:sp.a,b:sp.b,t:Date.now()};delete draft[ci];commit();toast(nm(id)+(mode==='left'?' has left the session. ':mode==='rest'?' is resting. ':' is back at the front of the queue. ')+nm(pick)+' is in and the pairs have been rebalanced.');return}
+  const q0=queue(),rk=rankMap(),lim=gapOf(),fits=q0.filter(x=>!lim||rankGap([...rest,x],rk)<=lim),q=(fits.length?fits:q0).slice(0,10);
+  const what=mode==='left'?' has left the session':mode==='rest'?' is resting':' is back at the front of the queue';
   if(!q.length){S.courts[ci]=null;delete draft[ci];commit();toast(nm(id)+what+'. No one was waiting, so the game was cancelled and the other three keep their place in the queue.');return}
   let best=null,bc=Infinity;q.forEach((x,i)=>{const g=[...rest,x],sp=bestSplit(g),cc=spread(g)+sp.cost+i*12;if(cc<bc){bc=cc;best=sp}});
   const inId=[...best.a,...best.b].find(x=>!rest.includes(x));
@@ -347,7 +370,7 @@ function render(){
   if(keep){const el=document.querySelector(`.sc[data-c="${keep[0]}"][data-s="${keep[1]}"]`);if(el)el.focus()}
 }
 const chip=(ci,id)=>outSel&&outSel.c===ci&&outSel.id===id
-  ?`<div class="chip out"><span>Replace ${esc(nm(id))} with</span><select class="pick" data-c="${ci}" aria-label="Replacement player"><option value="">Best fit (automatic)</option>${queue().map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))}</option>`).join('')}${Object.keys(S.players).filter(x=>P(x).present&&P(x).paused).map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))} (resting)</option>`).join('')}</select><span class="mute2">${esc(nm(id))} is:</span><span class="ob"><button data-act="outLeft" data-c="${ci}" data-id="${esc(id)}">Left</button><button data-act="outRest" data-c="${ci}" data-id="${esc(id)}">Rest</button><button data-act="outCancel" aria-label="Keep ${esc(nm(id))} on court">✕</button></span></div>`
+  ?`<div class="chip out"><span>Replace ${esc(nm(id))} with</span><select class="pick" data-c="${ci}" aria-label="Replacement player"><option value="">Best fit (automatic)</option>${queue().map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))}</option>`).join('')}${Object.keys(S.players).filter(x=>P(x).present&&P(x).paused).map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))} (resting)</option>`).join('')}</select><span class="ob"><button class="sw" data-act="outSwap" data-c="${ci}" data-id="${esc(id)}">Swap</button><button data-act="outRest" data-c="${ci}" data-id="${esc(id)}">Rest</button><button data-act="outLeft" data-c="${ci}" data-id="${esc(id)}">Left</button><button data-act="outCancel" aria-label="Keep ${esc(nm(id))} on court">✕</button></span><span class="mute2">Swap puts ${esc(nm(id))} at the front of the queue. Rest or Left takes them out.</span></div>`
   :`<div class="chip"><span>${esc(nm(id))}<small>${Math.round(R(id))}</small></span>${canEdit?`<button data-act="swap" data-c="${ci}" data-id="${esc(id)}" aria-label="Replace ${esc(nm(id))}" title="Replace player">⇄</button>`:''}</div>`;
 function scoreBox(i,s,d){return canEdit?`<input class="sc" inputmode="numeric" pattern="[0-9]*" aria-label="Court ${i+1} ${s==='a'?'top':'bottom'} pair score" data-c="${i}" data-s="${s}" value="${esc(d[s]??'')}">`:''}
 function renderCourts(){
@@ -387,7 +410,7 @@ function renderGames(){
   $('#games').innerHTML=games.length?games.slice(0,200).map(g=>{const t=new Date(g.t);const dd=[...g.w,...g.l].map(id=>{const v=(g.d&&g.d[id])||0;return `${esc(nm(id))} <span class="${v>=0?'up':'dn'}">${v>=0?'+':''}${v.toFixed(1)}</span>`}).join(' · ');
     return `<li><span><b>${esc(g.wn.join(' & '))}</b> beat ${esc(g.ln.join(' & '))}</span><span class="sc2">${g.ws}–${g.ls}</span><span class="d">Court ${g.court} · ${t.toLocaleDateString('en-GB')} ${t.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}<br>${dd}</span>${canEdit?`<button data-act="undo" data-id="${esc(g.id)}" data-confirm style="grid-column:1/-1;justify-self:start">Undo</button>`:''}</li>`}).join('')
     :'<li class="mute">No games recorded yet.</li>'}
-function renderSetup(){document.querySelectorAll('input[name=mode]').forEach(r=>r.checked=r.value===S.settings.mode);$('#kStd').value=S.settings.k;$('#kNew').value=S.settings.kNew;$('#nNew').value=S.settings.newGames}
+function renderSetup(){$('#depth').value=depthOf();$('#maxGap').value=gapOf();$('#kStd').value=S.settings.k;$('#kNew').value=S.settings.kNew;$('#nNew').value=S.settings.newGames}
 
 /* ---------- events ---------- */
 function backupText(){return JSON.stringify({app:'smart-badminton',saved:new Date().toISOString(),state:S,games})}
@@ -399,14 +422,16 @@ const acts={
   finish:b=>finish(+b.dataset.c),
   cancel:b=>{S.courts[+b.dataset.c]=null;delete draft[+b.dataset.c];commit()},
   swap:b=>{outSel={c:+b.dataset.c,id:b.dataset.id};render()},
+  outSwap:b=>swapOut(+b.dataset.c,b.dataset.id,'queue'),
   outLeft:b=>swapOut(+b.dataset.c,b.dataset.id,'left'),
   outRest:b=>swapOut(+b.dataset.c,b.dataset.id,'rest'),
   outCancel(){outSel=null;render()},
+  depth:b=>{S.settings.depth=+b.dataset.v;commit();toast('Looking at the next '+b.dataset.v+' players')},
   leave:b=>{const p=P(b.dataset.id);p.present=false;p.paused=false;commit();toast(p.name+' has left the session')},
   rest:b=>{P(b.dataset.id).paused=true;commit()},
   back:b=>{P(b.dataset.id).paused=false;commit()},
   toggle:b=>{const id=b.dataset.id,p=P(id);if(p.present&&onCourt().has(id)){toast(p.name+' is on court right now');return}p.present=!p.present;p.paused=false;p.lastFree=Date.now();commit()},
-  newSession(){for(const p of Object.values(S.players)){p.present=false;p.paused=false;p.sg=0}S.courts=S.courts.map(()=>null);S.pairs={};S.opps={};S.sessionStart=Date.now();for(const k in draft)delete draft[k];commit();toast('New session started')},
+  newSession(){for(const p of Object.values(S.players)){p.present=false;p.paused=false;p.sg=0;p.skip=0}S.courts=S.courts.map(()=>null);S.pairs={};S.opps={};S.sessionStart=Date.now();for(const k in draft)delete draft[k];commit();toast('New session started')},
   addPlayers(){const lines=$('#addTxt').value.split('\n').map(l=>l.trim()).filter(Boolean);let n=0;const have=new Set(Object.values(S.players).map(p=>p.name.toLowerCase()));
     for(const l of lines){const m=l.match(/^(.*?)(?:[,\t]\s*(\d{3,4}))?$/);const name=m[1].trim();if(!name||have.has(name.toLowerCase()))continue;have.add(name.toLowerCase());
       const id=uid('p');S.players[id]={name,r:m[2]?+m[2]:1500,g:0,w:0,l:0,sg:0,present:false,paused:false,lastFree:Date.now()};n++}
@@ -441,7 +466,8 @@ document.addEventListener('input',e=>{const t=e.target;
   else if(t.id==='ciSearch')renderCheckin();
   else if(t.id==='ladSearch')renderLadder()});
 document.addEventListener('change',e=>{const t=e.target;
-  if(t.name==='mode'){S.settings.mode=t.value;commit()}
+  if(t.id==='maxGap'){const v=Math.round(+t.value);if(v>=0&&v<=500){S.settings.maxGap=v;commit()}else renderSetup()}
+  else if(t.id==='depth'){const v=Math.round(+t.value);if(v>=3&&v<=20){S.settings.depth=v;commit()}else renderSetup()}
   else if(t.id==='kStd'||t.id==='kNew'||t.id==='nNew'){const v=parseFloat(t.value);if(!isFinite(v)||v<0)return;S.settings[{kStd:'k',kNew:'kNew',nNew:'newGames'}[t.id]]=v;commit()}
   else if(t.classList.contains('pick')){if(outSel)outSel.pick=t.value||null}
   else if(t.id==='bkFile'){const f=t.files[0];if(!f)return;f.text().then(x=>{$('#bk').value=x;toast('Loaded: now tap Restore backup')})}});
