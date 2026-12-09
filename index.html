@@ -79,7 +79,8 @@ nav button[aria-selected=true]{color:#fff;border-bottom-color:var(--shut)}
 .chip.out .ob{display:flex;gap:6px}
 .chip.out{display:grid;gap:6px;justify-content:stretch}.chip.out .pick{width:100%;min-height:40px;padding:6px 8px;font-size:16px;background:#fff;color:#1b1600;border:0}
 .mute2{font-size:13px;line-height:1.3}
-.chip.out .ob button.sw{background:#1b1600;color:#fff;flex:1}
+.chip.out .ob button.sw{background:#1b1600;color:#fff;flex:1;white-space:nowrap}
+.chip.out .ob button[data-act=outCancel]{flex:none;width:44px}
 .chip.out .ob button{background:#fff;color:#1b1600;opacity:1;font-size:15px;padding:0 12px;border-radius:8px;min-height:38px}
 .sc{width:64px;text-align:center;font:700 26px "Barlow Condensed",sans-serif;background:#fff;color:#0c1b2a;border:0}
 .net{border-top:3px dashed #fff;position:relative;height:0}
@@ -325,8 +326,8 @@ function swapOut(ci,id,mode){const c=S.courts[ci],p=P(id);if(!c)return;const pic
   if(mode==='queue'&&!(pick&&P(pick))&&!queue().length){toast('No one waiting to swap in');return}
   if(mode==='left'){p.present=false;p.paused=false}else if(mode==='rest')p.paused=true;
   else{const q0=queue();p.paused=false;p.lastFree=Math.min(p.lastFree,...q0.map(x=>P(x).lastFree))-1}
-  if(pick&&P(pick)&&!onCourt().has(pick)){const q2=P(pick);q2.present=true;q2.paused=false;const sp=bestSplit([...rest,pick]);
-    S.courts[ci]={a:sp.a,b:sp.b,t:Date.now()};delete draft[ci];commit();toast(nm(id)+(mode==='left'?' has left the session. ':mode==='rest'?' is resting. ':' is back at the front of the queue. ')+nm(pick)+' is in and the pairs have been rebalanced.');return}
+  if(pick&&P(pick)&&!onCourt().has(pick)){const q2=P(pick);q2.present=true;q2.paused=false;const sw=x=>x===id?pick:x;
+    S.courts[ci]={a:c.a.map(sw),b:c.b.map(sw),t:Date.now()};delete draft[ci];commit();toast(nm(id)+(mode==='left'?' has left the session. ':mode==='rest'?' is resting. ':' is back at the front of the queue. ')+nm(pick)+' takes their place; teams are unchanged.');return}
   const q0=queue(),rk=rankMap(),lim=gapOf(),fits=q0.filter(x=>!lim||rankGap([...rest,x],rk)<=lim),q=(fits.length?fits:q0).slice(0,10);
   const what=mode==='left'?' has left the session':mode==='rest'?' is resting':' is back at the front of the queue';
   if(!q.length){S.courts[ci]=null;delete draft[ci];commit();toast(nm(id)+what+'. No one was waiting, so the game was cancelled and the other three keep their place in the queue.');return}
@@ -370,7 +371,7 @@ function render(){
   if(keep){const el=document.querySelector(`.sc[data-c="${keep[0]}"][data-s="${keep[1]}"]`);if(el)el.focus()}
 }
 const chip=(ci,id)=>outSel&&outSel.c===ci&&outSel.id===id
-  ?`<div class="chip out"><span>Replace ${esc(nm(id))} with</span><select class="pick" data-c="${ci}" aria-label="Replacement player"><option value="">Best fit (automatic)</option>${queue().map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))}</option>`).join('')}${Object.keys(S.players).filter(x=>P(x).present&&P(x).paused).map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))} (resting)</option>`).join('')}</select><span class="ob"><button class="sw" data-act="outSwap" data-c="${ci}" data-id="${esc(id)}">Swap</button><button data-act="outRest" data-c="${ci}" data-id="${esc(id)}">Rest</button><button data-act="outLeft" data-c="${ci}" data-id="${esc(id)}">Left</button><button data-act="outCancel" aria-label="Keep ${esc(nm(id))} on court">✕</button></span><span class="mute2">Swap puts ${esc(nm(id))} at the front of the queue. Rest or Left takes them out.</span></div>`
+  ?`<div class="chip out"><span>Replace ${esc(nm(id))} with</span><select class="pick" data-c="${ci}" aria-label="Replacement player"><option value="">Best fit (automatic)</option>${queue().map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))}</option>`).join('')}${Object.keys(S.players).filter(x=>P(x).present&&P(x).paused).map(x=>`<option value="${esc(x)}"${outSel.pick===x?' selected':''}>${esc(nm(x))} · ${Math.round(R(x))} (resting)</option>`).join('')}</select><span class="ob"><button class="sw" data-act="outSwap" data-c="${ci}" data-id="${esc(id)}">Swap in</button><button data-act="outCancel" aria-label="Keep ${esc(nm(id))} on court">✕</button></span><span class="mute2">${esc(nm(id))} goes to the front of the queue.</span></div>`
   :`<div class="chip"><span>${esc(nm(id))}<small>${Math.round(R(id))}</small></span>${canEdit?`<button data-act="swap" data-c="${ci}" data-id="${esc(id)}" aria-label="Replace ${esc(nm(id))}" title="Replace player">⇄</button>`:''}</div>`;
 function scoreBox(i,s,d){return canEdit?`<input class="sc" inputmode="numeric" pattern="[0-9]*" aria-label="Court ${i+1} ${s==='a'?'top':'bottom'} pair score" data-c="${i}" data-s="${s}" value="${esc(d[s]??'')}">`:''}
 function renderCourts(){
