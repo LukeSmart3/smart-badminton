@@ -1,0 +1,135 @@
+# Smart Badminton: daily backup + keep-alive
+# Lives at .github/workflows/backup.yml in the smart-badminton repository.
+#
+# Every day it saves the club's players, ratings and results to a separate "backups" branch
+# (not the website's branch, so the site never grows). The files use the same format as the app's
+# "Download backup file", so latest.json can be restored from Setup.
+#
+# Kept small on purpose:
+#  - only results added since the last backup are downloaded (a full check once a week),
+#    so the daily read uses well under 1 MB of the Supabase data allowance;
+#  - the branch is rewritten each time and keeps latest.json + the last 14 dated copies,
+#    so the repository doesn't keep growing.
+# The daily read also counts as database activity, so the free Supabase project never pauses.
+
+name: Daily backup
+
+on:
+  schedule:
+    - cron: "17 4 * * *"   # every day at about 04:17 UK time
+  workflow_dispatch:         # adds a "Run workflow" button for a backup on demand
+
+permissions:
+  contents: write
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get previous backups (if any)
+        run: |
+          mkdir store
+          git clone --quiet --depth 1 --branch backups \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" store \
+            || echo "No backups branch yet: this will be the first backup."
+
+      - name: Download club data
+        working-directory: store
+        env:
+          SB_URL: https://ooboreircxfohdhrgaeg.supabase.co
+          SB_KEY: sb_publishable_yjw_xum4PTKscr4tM7u1VA_QC_fZcJa
+        run: |
+          python3 - <<'PY'
+          import datetime, json, os, pathlib, sys, time, urllib.request
+
+          URL = os.environ["SB_URL"].rstrip("/") + "/rest/v1"
+          KEY = os.environ["SB_KEY"]
+
+          def get(path, count=False):
+              """GET a database path (read-only), retrying in case the project is waking up."""
+              headers = {"apikey": KEY, "Accept": "application/json"}
+              if count:
+                  headers["Prefer"] = "count=exact"
+              req = urllib.request.Request(URL + path, headers=headers)
+              for attempt in range(5):
+                  try:
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          body = json.load(r)
+                          total = r.headers.get("Content-Range", "*/0").split("/")[-1]
+                          return (body, int(total)) if count else body
+                  except Exception as e:  # noqa: BLE001
+                      print(f"Attempt {attempt + 1} failed: {e}", file=sys.stderr)
+                      time.sleep(10 * (attempt + 1))
+              sys.exit("Could not reach the club database. Check the project isn't paused in Supabase.")
+
+          def fetch_games(newer_than=None):
+              out, page = [], 1000
+              cond = f"&t=gt.{newer_than}" if newer_than is not None else ""
+              while True:
+                  rows = get(f"/games?select=data{cond}&order=t.desc&limit={page}&offset={len(out)}")
+                  out += [r["data"] for r in rows]
+                  if len(rows) < page:
+                      return out
+
+          rows = get("/club_state?id=eq.1&select=rev,data")
+          if not rows:
+              sys.exit("No club data found.")
+          state = rows[0]
+          _, server_count = get("/games?select=id&limit=1", count=True)
+
+          latest = pathlib.Path("latest.json")
+          prev = None
+          if latest.exists():
+              try:
+                  prev = json.loads(latest.read_text())
+              except ValueError:
+                  prev = None
+
+          weekly_check = datetime.date.today().weekday() == 6   # Sundays: full download as a safety check
+          if prev and prev.get("games") is not None and not weekly_check:
+              old = prev["games"]
+              newest = max((g.get("t", 0) for g in old), default=0)
+              new = fetch_games(newer_than=newest)
+              seen = {g["id"] for g in old}
+              games = [g for g in new if g["id"] not in seen] + old
+              if len(games) != server_count:   # something was undone or deleted: start fresh
+                  games = fetch_games()
+          else:
+              games = fetch_games()
+          games.sort(key=lambda g: g.get("t", 0), reverse=True)
+
+          backup = {"app": "smart-badminton",
+                    "saved": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                    "rev": state["rev"], "state": state["data"], "games": games}
+
+          def content(b):
+              return {k: v for k, v in b.items() if k != "saved"} if b else None
+
+          if content(prev) == content(backup):
+              print("Club data unchanged; nothing to save.")
+              sys.exit(0)
+
+          text = json.dumps(backup, ensure_ascii=False, separators=(",", ":"))
+          latest.write_text(text)
+          pathlib.Path(f"{datetime.date.today().isoformat()}.json").write_text(text)
+          dated = sorted(p for p in pathlib.Path(".").glob("20*.json"))
+          for old_file in dated[:-14]:          # keep the 14 most recent dated copies
+              old_file.unlink()
+          pathlib.Path("CHANGED").write_text("1")
+          print(f"Saved backup: {len(state['data'].get('players', {}))} players, {len(games)} games.")
+          PY
+
+      - name: Save to the backups branch
+        working-directory: store
+        run: |
+          if [ ! -f CHANGED ]; then echo "Nothing new to save."; exit 0; fi
+          rm -f CHANGED
+          rm -rf .git
+          git init --quiet -b backups
+          git config user.name "smart-badminton-backup"
+          git config user.email "backup@users.noreply.github.com"
+          git add -A
+          git commit --quiet -m "Backup $(date -u +%Y-%m-%d)"
+          git push --quiet --force \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" backups
+          echo "Backup saved."
